@@ -127,6 +127,39 @@ pub fn decode_key(buf: &mut impl Buf) -> Result<(u32, WireType), DecodeError> {
     Ok((tag, wire_type))
 }
 
+/// Consumes `expected` from the front of a contiguous buffer if it is encoded
+/// canonically.
+///
+/// Generated message decoders use this to fuse key decoding, wire-type
+/// validation, and field dispatch on their predicted path. Non-canonical keys
+/// are deliberately left for the normal decoder.
+#[doc(hidden)]
+#[inline(always)]
+pub fn take_key(buf: &mut &[u8], expected: u32) -> bool {
+    if expected < 0x80 {
+        if buf.first().copied() != Some(expected as u8) {
+            return false;
+        }
+        *buf = &buf[1..];
+        return true;
+    }
+
+    let mut key = u64::from(expected);
+    let width = encoded_len_varint(key);
+    if buf.len() < width {
+        return false;
+    }
+    for &actual in &buf[..width] {
+        let continuation = if key >= 0x80 { 0x80 } else { 0 };
+        if actual != (key as u8 & 0x7f) | continuation {
+            return false;
+        }
+        key >>= 7;
+    }
+    *buf = &buf[width..];
+    true
+}
+
 /// Returns the width of an encoded Protobuf field key with the given tag.
 /// The returned width will be between 1 and 5 bytes (inclusive).
 #[inline]

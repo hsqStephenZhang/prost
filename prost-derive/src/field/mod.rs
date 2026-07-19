@@ -29,6 +29,29 @@ pub enum Field {
 }
 
 impl Field {
+    /// Returns the canonical encoded key and wire type for the field's common
+    /// representation. Oneofs are dispatched by their generated enum because
+    /// their variants can have different wire types.
+    pub fn expected_key(&self) -> Option<(u32, TokenStream)> {
+        match *self {
+            Field::Scalar(ref scalar) => Some(scalar.expected_key()),
+            Field::Message(ref message) => Some(((message.tag << 3) | 2, quote!(LengthDelimited))),
+            Field::Map(ref map) => Some(((map.tag << 3) | 2, quote!(LengthDelimited))),
+            Field::Oneof(_) => None,
+            Field::Group(ref group) => Some(((group.tag << 3) | 3, quote!(StartGroup))),
+        }
+    }
+
+    pub fn is_repeated(&self) -> bool {
+        match *self {
+            Field::Scalar(ref scalar) => scalar.is_repeated(),
+            Field::Message(ref message) => message.label == Label::Repeated,
+            Field::Map(_) => true,
+            Field::Oneof(_) => false,
+            Field::Group(ref group) => group.label == Label::Repeated,
+        }
+    }
+
     /// Creates a new `Field` from an iterator of field attributes.
     ///
     /// If the meta items are invalid, an error will be returned.

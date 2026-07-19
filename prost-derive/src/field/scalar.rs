@@ -16,6 +16,24 @@ pub struct Field {
 }
 
 impl Field {
+    pub fn expected_key(&self) -> (u32, TokenStream) {
+        let (wire_number, wire_type) = if matches!(self.kind, Kind::Packed) {
+            (2, quote!(LengthDelimited))
+        } else {
+            match self.ty {
+                Ty::Double | Ty::Fixed64 | Ty::Sfixed64 => (1, quote!(SixtyFourBit)),
+                Ty::Float | Ty::Fixed32 | Ty::Sfixed32 => (5, quote!(ThirtyTwoBit)),
+                Ty::String | Ty::Bytes(..) => (2, quote!(LengthDelimited)),
+                _ => (0, quote!(Varint)),
+            }
+        };
+        ((self.tag << 3) | wire_number, wire_type)
+    }
+
+    pub fn is_repeated(&self) -> bool {
+        matches!(self.kind, Kind::Repeated | Kind::Packed)
+    }
+
     pub fn new(attrs: &[Meta], inferred_tag: Option<u32>) -> Result<Option<Field>, Error> {
         let mut ty = None;
         let mut label = None;

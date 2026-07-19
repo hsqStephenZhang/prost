@@ -124,6 +124,68 @@ fn try_message(input: TokenStream) -> Result<TokenStream, Error> {
         }
     });
 
+    let merge_raw_fast = fields
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (field_ident, field))| {
+            let (key, wire_type) = field.expected_key()?;
+            let state = index as u32 + 1;
+            let next = if field.is_repeated() {
+                state
+            } else if index + 1 < fields.len() {
+                state + 1
+            } else {
+                0
+            };
+            let tag = field.tags()[0];
+            let merge = field.merge(&prost_path, quote!(value));
+            Some(quote! {
+                #state if #prost_path::encoding::take_key(buf, #key) => {
+                    let tag = #tag;
+                    let wire_type = #prost_path::encoding::WireType::#wire_type;
+                    let ctx = ctx.clone();
+                    let mut value = &mut self.#field_ident;
+                    #merge.map_err(|mut error| {
+                        error.push(STRUCT_NAME, stringify!(#field_ident));
+                        error
+                    })?;
+                    expected = #next;
+                    continue;
+                }
+            })
+        });
+
+    let merge_raw_fallback = fields
+        .iter()
+        .enumerate()
+        .map(|(index, (field_ident, field))| {
+            let merge = field.merge(&prost_path, quote!(value));
+            let tags = field.tags().into_iter().map(|tag| quote!(#tag));
+            let tags = Itertools::intersperse(tags, quote!(|));
+            let state = index as u32 + 1;
+            let next = if field.is_repeated() {
+                state
+            } else if index + 1 < fields.len() {
+                state + 1
+            } else {
+                0
+            };
+
+            quote! {
+                #(#tags)* => {
+                    let ctx = ctx.clone();
+                    let mut value = &mut self.#field_ident;
+                    #merge.map_err(|mut error| {
+                        error.push(STRUCT_NAME, stringify!(#field_ident));
+                        error
+                    })?;
+                    expected = #next;
+                },
+            }
+        });
+
+    let first_expected: u32 = if fields.is_empty() { 0 } else { 1 };
+
     let struct_name = if fields.is_empty() {
         quote!()
     } else {
@@ -190,6 +252,34 @@ fn try_message(input: TokenStream) -> Result<TokenStream, Error> {
                     #(#merge)*
                     _ => #prost_path::encoding::skip_field(wire_type, tag, buf, ctx),
                 }
+            }
+
+            fn merge_raw(
+                &mut self,
+                buf: &mut &[u8],
+                ctx: #prost_path::encoding::DecodeContext,
+            ) -> ::core::result::Result<(), #prost_path::DecodeError>
+            {
+                #struct_name
+                let mut expected = #first_expected;
+                while !buf.is_empty() {
+                    match expected {
+                        #(#merge_raw_fast,)*
+                        _ => {}
+                    }
+
+                    let (tag, wire_type) = #prost_path::encoding::decode_key(buf)?;
+                    match tag {
+                        #(#merge_raw_fallback)*
+                        _ => #prost_path::encoding::skip_field(
+                            wire_type,
+                            tag,
+                            buf,
+                            ctx.clone(),
+                        )?,
+                    }
+                }
+                Ok(())
             }
 
             #[inline]

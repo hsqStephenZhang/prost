@@ -37,6 +37,23 @@ pub trait Message: Send + Sync {
     where
         Self: Sized;
 
+    /// Decodes a message from a contiguous byte slice.
+    ///
+    /// Generated implementations override this to use schema-specialized key
+    /// dispatch. The default keeps hand-written `Message` implementations
+    /// source-compatible.
+    #[doc(hidden)]
+    fn merge_raw(&mut self, buf: &mut &[u8], ctx: DecodeContext) -> Result<(), DecodeError>
+    where
+        Self: Sized,
+    {
+        while buf.has_remaining() {
+            let (tag, wire_type) = decode_key(buf)?;
+            self.merge_field(tag, wire_type, buf, ctx.clone())?;
+        }
+        Ok(())
+    }
+
     /// Returns the encoded length of the message without a length delimiter.
     fn encoded_len(&self) -> usize;
 
@@ -128,6 +145,21 @@ pub trait Message: Send + Sync {
         Self: Sized,
     {
         let ctx = DecodeContext::default();
+
+        // `Buf::chunk` may expose only part of a segmented buffer. When it
+        // exposes all remaining bytes, generated messages can use their
+        // schema-specialized contiguous-input decoder.
+        if buf.chunk().len() == buf.remaining() {
+            let remaining = buf.remaining();
+            let (result, consumed) = {
+                let mut bytes = buf.chunk();
+                let result = self.merge_raw(&mut bytes, ctx);
+                (result, remaining - bytes.len())
+            };
+            buf.advance(consumed);
+            return result;
+        }
+
         while buf.has_remaining() {
             let (tag, wire_type) = decode_key(&mut buf)?;
             self.merge_field(tag, wire_type, &mut buf, ctx.clone())?;
@@ -169,6 +201,9 @@ where
     ) -> Result<(), DecodeError> {
         (**self).merge_field(tag, wire_type, buf, ctx)
     }
+    fn merge_raw(&mut self, buf: &mut &[u8], ctx: DecodeContext) -> Result<(), DecodeError> {
+        (**self).merge_raw(buf, ctx)
+    }
     fn encoded_len(&self) -> usize {
         (**self).encoded_len()
     }
@@ -180,6 +215,67 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct TrackingMessage {
+        raw_calls: usize,
+        values: Vec<u64>,
+    }
+
+    impl Message for TrackingMessage {
+        fn encode_raw(&self, _buf: &mut impl BufMut) {}
+
+        fn merge_field(
+            &mut self,
+            tag: u32,
+            wire_type: WireType,
+            buf: &mut impl Buf,
+            ctx: DecodeContext,
+        ) -> Result<(), DecodeError> {
+            if tag == 1 {
+                crate::encoding::uint64::merge_repeated(wire_type, &mut self.values, buf, ctx)
+            } else {
+                crate::encoding::skip_field(wire_type, tag, buf, ctx)
+            }
+        }
+
+        fn merge_raw(&mut self, buf: &mut &[u8], ctx: DecodeContext) -> Result<(), DecodeError> {
+            self.raw_calls += 1;
+            while buf.has_remaining() {
+                let (tag, wire_type) = decode_key(buf)?;
+                self.merge_field(tag, wire_type, buf, ctx.clone())?;
+            }
+            Ok(())
+        }
+
+        fn encoded_len(&self) -> usize {
+            0
+        }
+
+        fn clear(&mut self) {
+            self.values.clear();
+        }
+    }
+
+    #[test]
+    fn contiguous_buffers_use_merge_raw() {
+        let encoded = [0x08, 1, 0x08, 2];
+        let mut message = TrackingMessage::default();
+        message.merge(encoded.as_slice()).unwrap();
+        assert_eq!(message.raw_calls, 1);
+        assert_eq!(message.values, [1, 2]);
+    }
+
+    #[test]
+    fn segmented_buffers_use_merge_field() {
+        let first = [0x08, 1];
+        let second = [0x08, 2];
+        let mut encoded = first.as_slice().chain(second.as_slice());
+        let mut message = TrackingMessage::default();
+        message.merge(&mut encoded).unwrap();
+        assert_eq!(message.raw_calls, 0);
+        assert_eq!(message.values, [1, 2]);
+    }
 
     const _MESSAGE_IS_OBJECT_SAFE: Option<&dyn Message> = None;
 }
