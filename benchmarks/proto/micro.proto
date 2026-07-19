@@ -1,0 +1,53 @@
+syntax = "proto3";
+
+package benchmarks.micro;
+
+message SparseMessage {
+  uint64 field1 = 1;
+  uint64 field2 = 2;
+  uint64 field3 = 3;
+  uint64 field4 = 4;
+  uint64 field5 = 5;
+  uint64 field6 = 6;
+  uint64 field7 = 7;
+  uint64 field8 = 8;
+  uint64 field9 = 9;
+  uint64 field10 = 10;
+  uint64 field11 = 11;
+  uint64 field12 = 12;
+  uint64 field13 = 13;
+  uint64 field14 = 14;
+  uint64 field15 = 15;
+}
+
+message SparseMessageNoRedirect {
+  uint64 field1 = 1;
+  uint64 field2 = 2;
+  uint64 field3 = 3;
+  uint64 field4 = 4;
+  uint64 field5 = 5;
+  uint64 field6 = 6;
+  uint64 field7 = 7;
+  uint64 field8 = 8;
+  uint64 field9 = 9;
+  uint64 field10 = 10;
+  uint64 field11 = 11;
+  uint64 field12 = 12;
+  uint64 field13 = 13;
+  uint64 field14 = 14;
+  uint64 field15 = 15;
+}
+
+message NestedMessage {
+  uint64 value = 1;
+  NestedMessage child = 2;
+}
+
+message PackedVarints {
+  repeated uint64 values = 1 [packed = true];
+  repeated sint64 signed_values = 2 [packed = true];
+}
+
+message MapMessage {
+  map<uint64, string> values = 1;
+}

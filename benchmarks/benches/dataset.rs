@@ -26,6 +26,10 @@ pub mod benchmarks {
     pub mod proto3 {
         include!(concat!(env!("OUT_DIR"), "/benchmarks.proto3.rs"));
     }
+
+    pub mod micro {
+        include!(concat!(env!("OUT_DIR"), "/benchmarks.micro.rs"));
+    }
 }
 
 use crate::benchmarks::BenchmarkDataset;
@@ -109,6 +113,126 @@ where
     });
 }
 
+fn benchmark_merge_case<M>(criterion: &mut Criterion, name: &str, encoded: Vec<u8>)
+where
+    M: prost::Message + Default + 'static,
+{
+    let mut group = criterion.benchmark_group(format!("merge_case/{name}"));
+
+    group.bench_function("merge", |b| {
+        let mut message = M::default();
+        b.iter(|| {
+            message.clear();
+            message.merge(encoded.as_slice()).unwrap();
+            std::hint::black_box(&message);
+        });
+    });
+
+    group.bench_function("decode_fresh", |b| {
+        b.iter(|| {
+            let message = M::decode(encoded.as_slice()).unwrap();
+            std::hint::black_box(message);
+        });
+    });
+
+    group.bench_function("merge_generic_key_dispatch", |b| {
+        let mut message = M::default();
+        b.iter(|| {
+            message.clear();
+            let mut buf = encoded.as_slice();
+            let ctx = prost::encoding::DecodeContext::default();
+            while buf.has_remaining() {
+                let (tag, wire_type) = prost::encoding::decode_key(&mut buf).unwrap();
+                message
+                    .merge_field(tag, wire_type, &mut buf, ctx.clone())
+                    .unwrap();
+            }
+            std::hint::black_box(&message);
+        });
+    });
+}
+
+fn sparse_payload(tags: &[u32]) -> Vec<u8> {
+    let mut encoded = Vec::new();
+    for &tag in tags {
+        prost::encoding::encode_key(tag, prost::encoding::WireType::Varint, &mut encoded);
+        prost::encoding::encode_varint(u64::from(tag), &mut encoded);
+    }
+    encoded
+}
+
+fn benchmark_sparse_case(criterion: &mut Criterion, name: &str, tags: &[u32]) {
+    let encoded = sparse_payload(tags);
+    benchmark_merge_case::<benchmarks::micro::SparseMessage>(
+        criterion,
+        &format!("sparse/{name}/redirect"),
+        encoded.clone(),
+    );
+    benchmark_merge_case::<benchmarks::micro::SparseMessageNoRedirect>(
+        criterion,
+        &format!("sparse/{name}/no_redirect"),
+        encoded,
+    );
+}
+
+fn sparse(criterion: &mut Criterion) {
+    benchmark_sparse_case(criterion, "1_of_15", &[15]);
+    benchmark_sparse_case(criterion, "4_of_15", &[1, 5, 10, 15]);
+    benchmark_sparse_case(criterion, "8_of_15", &[1, 3, 5, 7, 9, 11, 13, 15]);
+    benchmark_sparse_case(
+        criterion,
+        "12_of_15",
+        &[1, 2, 3, 5, 6, 7, 9, 10, 11, 13, 14, 15],
+    );
+    benchmark_sparse_case(
+        criterion,
+        "15_of_15",
+        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    );
+    benchmark_sparse_case(criterion, "5_of_15_reverse", &[15, 12, 8, 4, 1]);
+    benchmark_sparse_case(criterion, "5_of_15_unknown", &[1, 4, 8, 12, 15, 100]);
+}
+
+fn nested(criterion: &mut Criterion) {
+    let mut message = benchmarks::micro::NestedMessage::default();
+    for value in (0..16).rev() {
+        message = benchmarks::micro::NestedMessage {
+            value,
+            child: Some(Box::new(message)),
+        };
+    }
+    benchmark_merge_case::<benchmarks::micro::NestedMessage>(
+        criterion,
+        "nested",
+        message.encode_to_vec(),
+    );
+}
+
+fn packed_varints(criterion: &mut Criterion) {
+    let message = benchmarks::micro::PackedVarints {
+        values: (0..256).map(|value| value * 17).collect(),
+        signed_values: (-128..128).collect(),
+    };
+    benchmark_merge_case::<benchmarks::micro::PackedVarints>(
+        criterion,
+        "packed_varints",
+        message.encode_to_vec(),
+    );
+}
+
+fn map(criterion: &mut Criterion) {
+    let message = benchmarks::micro::MapMessage {
+        values: (0..32)
+            .map(|value| (value, format!("value-{value}")))
+            .collect(),
+    };
+    benchmark_merge_case::<benchmarks::micro::MapMessage>(
+        criterion,
+        "map",
+        message.encode_to_vec(),
+    );
+}
+
 macro_rules! dataset {
     ($name: ident, $ty: ty) => {
         fn $name(criterion: &mut Criterion) {
@@ -138,4 +262,6 @@ criterion_group!(
     google_message2,
 );
 
-criterion_main!(dataset);
+criterion_group!(micro, sparse, nested, packed_varints, map);
+
+criterion_main!(dataset, micro);

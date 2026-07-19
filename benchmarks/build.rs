@@ -9,11 +9,32 @@ static DATASET_PROTOS: &[&str] = &[
 fn main() {
     let old_protobuf_benchmarks = PathBuf::from("../third_party/old_protobuf_benchmarks");
 
-    let mut benchmark_protos = vec![old_protobuf_benchmarks.join("benchmarks.proto")];
+    let mut benchmark_protos = vec![
+        old_protobuf_benchmarks.join("benchmarks.proto"),
+        PathBuf::from("proto/micro.proto"),
+    ];
     benchmark_protos.extend(
         DATASET_PROTOS
             .iter()
             .map(|proto| old_protobuf_benchmarks.join("datasets").join(proto)),
     );
-    prost_build::compile_protos(&benchmark_protos, &[old_protobuf_benchmarks]).unwrap();
+    let mut config = prost_build::Config::new();
+    config.message_helper_attribute(
+        ".benchmarks.micro.SparseMessage",
+        "#[prost(decode_key_redirect = \"always\")]",
+    );
+    config.message_helper_attribute(
+        ".benchmarks.micro.SparseMessageNoRedirect",
+        "#[prost(decode_key_redirect = \"never\")]",
+    );
+    config.message_helper_attribute(
+        ".benchmarks.micro.MapMessage",
+        "#[prost(decode_key_redirect = \"never\")]",
+    );
+    config
+        .compile_protos(
+            &benchmark_protos,
+            &[old_protobuf_benchmarks, PathBuf::from("proto")],
+        )
+        .unwrap();
 }
