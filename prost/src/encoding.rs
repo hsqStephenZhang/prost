@@ -173,19 +173,36 @@ pub fn merge_loop<T, M, B>(
     value: &mut T,
     buf: &mut B,
     ctx: DecodeContext,
-    mut merge: M,
+    merge: M,
 ) -> Result<(), DecodeError>
 where
     M: FnMut(&mut T, &mut B, DecodeContext) -> Result<(), DecodeError>,
     B: Buf,
 {
     let len = decode_varint(buf)?;
+    merge_loop_with_len(value, buf, ctx, len, |_, _| {}, merge)
+}
+
+fn merge_loop_with_len<T, M, B, P>(
+    value: &mut T,
+    buf: &mut B,
+    ctx: DecodeContext,
+    len: u64,
+    prepare: P,
+    mut merge: M,
+) -> Result<(), DecodeError>
+where
+    M: FnMut(&mut T, &mut B, DecodeContext) -> Result<(), DecodeError>,
+    B: Buf,
+    P: FnOnce(&mut T, usize),
+{
     let remaining = buf.remaining();
     if len > remaining as u64 {
         return Err(DecodeErrorKind::BufferUnderflow.into());
     }
 
     let limit = remaining - len as usize;
+    prepare(value, len as usize);
     while buf.remaining() > limit {
         merge(value, buf, ctx.clone())?;
     }
@@ -264,6 +281,55 @@ macro_rules! merge_repeated_numeric {
                 })
             } else {
                 // Unpacked.
+                check_wire_type($wire_type, wire_type)?;
+                let mut value = Default::default();
+                $merge(wire_type, &mut value, buf, ctx)?;
+                values.push(value);
+                Ok(())
+            }
+        }
+    };
+}
+
+macro_rules! merge_repeated_fixed_width {
+    ($ty:ty, $width:expr, $wire_type:expr, $get:ident, $merge:ident) => {
+        pub fn merge_repeated(
+            wire_type: WireType,
+            values: &mut Vec<$ty>,
+            buf: &mut impl Buf,
+            ctx: DecodeContext,
+        ) -> Result<(), DecodeError> {
+            if wire_type == WireType::LengthDelimited {
+                let len = decode_varint(buf)?;
+                if len <= buf.remaining() as u64 {
+                    let len = len as usize;
+                    if len % $width == 0 && buf.chunk().len() >= len {
+                        let additional = len / $width;
+                        if values.capacity() - values.len() < additional {
+                            values.reserve_exact(additional);
+                        }
+                        let mut packed = &buf.chunk()[..len];
+                        while packed.has_remaining() {
+                            values.push(packed.$get());
+                        }
+                        buf.advance(len);
+                        return Ok(());
+                    }
+                }
+                merge_loop_with_len(
+                    values,
+                    buf,
+                    ctx,
+                    len,
+                    |_, _| {},
+                    |values, buf, ctx| {
+                        let mut value = Default::default();
+                        $merge($wire_type, &mut value, buf, ctx)?;
+                        values.push(value);
+                        Ok(())
+                    },
+                )
+            } else {
                 check_wire_type($wire_type, wire_type)?;
                 let mut value = Default::default();
                 $merge(wire_type, &mut value, buf, ctx)?;
@@ -451,7 +517,7 @@ macro_rules! fixed_width {
                 }
             }
 
-            merge_repeated_numeric!($ty, $wire_type, merge, merge_repeated);
+            merge_repeated_fixed_width!($ty, $width, $wire_type, $get, merge);
 
             #[inline]
             pub fn encoded_len(tag: u32, _: &$ty) -> usize {
@@ -1189,6 +1255,42 @@ mod test {
     use proptest::{prelude::*, test_runner::TestCaseResult};
 
     use super::*;
+
+    #[test]
+    fn take_key_matches_only_canonical_encoding() {
+        let mut one_byte = &[0x08, 0xff][..];
+        assert!(take_key(&mut one_byte, 0x08));
+        assert_eq!(one_byte, &[0xff]);
+
+        let mut multi_byte = &[0x82, 0x01, 0xff][..];
+        assert!(take_key(&mut multi_byte, 0x82));
+        assert_eq!(multi_byte, &[0xff]);
+
+        let overlong = &[0x88, 0x00, 0xff][..];
+        let mut input = overlong;
+        assert!(!take_key(&mut input, 0x08));
+        assert_eq!(input, overlong);
+
+        let mismatch = &[0x09, 0xff][..];
+        let mut input = mismatch;
+        assert!(!take_key(&mut input, 0x08));
+        assert_eq!(input, mismatch);
+    }
+
+    #[test]
+    fn packed_fixed_width_reserves_exact_element_count() {
+        let mut encoded = Bytes::from_static(&[16, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0]);
+        let mut values = Vec::new();
+        fixed32::merge_repeated(
+            WireType::LengthDelimited,
+            &mut values,
+            &mut encoded,
+            DecodeContext::default(),
+        )
+        .unwrap();
+        assert_eq!(values, [1, 2, 3, 4]);
+        assert!(values.capacity() >= 4);
+    }
 
     pub fn check_type<T, B>(
         value: T,
