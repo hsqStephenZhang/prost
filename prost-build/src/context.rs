@@ -79,6 +79,14 @@ impl<'a> Context<'a> {
             .map(|s| s.as_str())
     }
 
+    /// Returns derive helper attributes configured for the named message.
+    pub fn message_helper_attributes(&self, fq_message_name: &str) -> impl Iterator<Item = &str> {
+        self.config
+            .message_helper_attributes
+            .get(fq_message_name)
+            .map(|s| s.as_str())
+    }
+
     /// Returns an iterator over the additional attributes configured
     /// for the named enum.
     pub fn enum_attributes(&self, fq_enum_name: &str) -> impl Iterator<Item = &str> {

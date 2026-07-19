@@ -34,6 +34,7 @@ pub struct Config {
     pub(crate) bytes_type: PathMap<BytesType>,
     pub(crate) type_attributes: PathMap<String>,
     pub(crate) message_attributes: PathMap<String>,
+    pub(crate) message_helper_attributes: PathMap<String>,
     pub(crate) enum_attributes: PathMap<String>,
     pub(crate) field_attributes: PathMap<String>,
     pub(crate) boxed: PathMap<()>,
@@ -301,6 +302,29 @@ impl Config {
         A: AsRef<str>,
     {
         self.message_attributes
+            .insert(path.as_ref().to_string(), attribute.as_ref().to_string());
+        self
+    }
+
+    /// Add a derive helper attribute to matched messages.
+    ///
+    /// Unlike [`message_attribute`](Self::message_attribute), this attribute is
+    /// emitted after prost's built-in `Message` derive. This placement is
+    /// required for helper attributes registered by that derive.
+    ///
+    /// ```rust
+    /// # let mut config = prost_build::Config::new();
+    /// config.message_helper_attribute(
+    ///     ".my_messages.HotMessage",
+    ///     "#[prost(decode_key_redirect = \"always\")]",
+    /// );
+    /// ```
+    pub fn message_helper_attribute<P, A>(&mut self, path: P, attribute: A) -> &mut Self
+    where
+        P: AsRef<str>,
+        A: AsRef<str>,
+    {
+        self.message_helper_attributes
             .insert(path.as_ref().to_string(), attribute.as_ref().to_string());
         self
     }
@@ -1199,6 +1223,7 @@ impl default::Default for Config {
             bytes_type: PathMap::default(),
             type_attributes: PathMap::default(),
             message_attributes: PathMap::default(),
+            message_helper_attributes: PathMap::default(),
             enum_attributes: PathMap::default(),
             field_attributes: PathMap::default(),
             boxed: PathMap::default(),
@@ -1232,6 +1257,7 @@ impl fmt::Debug for Config {
             .field("map_type", &self.map_type)
             .field("bytes_type", &self.bytes_type)
             .field("type_attributes", &self.type_attributes)
+            .field("message_helper_attributes", &self.message_helper_attributes)
             .field("field_attributes", &self.field_attributes)
             .field("prost_types", &self.prost_types)
             .field("strip_enum_prefix", &self.strip_enum_prefix)

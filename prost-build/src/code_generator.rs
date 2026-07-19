@@ -258,6 +258,7 @@ impl<'b> CodeGenerator<'_, 'b> {
             },
             self.context.prost_path()
         ));
+        self.append_message_helper_attributes(&fq_message_name);
         self.append_prost_path_attribute();
         self.append_skip_debug(&fq_message_name);
         self.push_indent();
@@ -375,6 +376,15 @@ impl<'b> CodeGenerator<'_, 'b> {
     fn append_message_attributes(&mut self, fq_message_name: &str) {
         assert_eq!(b'.', fq_message_name.as_bytes()[0]);
         for attribute in self.context.message_attributes(fq_message_name) {
+            push_indent(self.buf, self.depth);
+            self.buf.push_str(attribute);
+            self.buf.push('\n');
+        }
+    }
+
+    fn append_message_helper_attributes(&mut self, fq_message_name: &str) {
+        assert_eq!(b'.', fq_message_name.as_bytes()[0]);
+        for attribute in self.context.message_helper_attributes(fq_message_name) {
             push_indent(self.buf, self.depth);
             self.buf.push_str(attribute);
             self.buf.push('\n');
