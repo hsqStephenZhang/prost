@@ -259,29 +259,57 @@ macro_rules! encode_repeated {
     };
 }
 
-/// Helper macro which emits a `merge_repeated` function for the numeric type.
-macro_rules! merge_repeated_numeric {
+macro_rules! merge_repeated_varint {
     ($ty:ty,
-     $wire_type:expr,
-     $merge:ident,
-     $merge_repeated:ident) => {
-        pub fn $merge_repeated(
+     from_uint64($from_uint64_value:ident) $from_uint64:expr,
+     $merge:ident) => {
+        pub fn merge_repeated(
             wire_type: WireType,
             values: &mut Vec<$ty>,
             buf: &mut impl Buf,
             ctx: DecodeContext,
         ) -> Result<(), DecodeError> {
             if wire_type == WireType::LengthDelimited {
-                // Packed.
-                merge_loop(values, buf, ctx, |values, buf, ctx| {
-                    let mut value = Default::default();
-                    $merge($wire_type, &mut value, buf, ctx)?;
-                    values.push(value);
-                    Ok(())
-                })
+                let len = decode_varint(buf)?;
+                if len <= buf.remaining() as u64 {
+                    let len = len as usize;
+                    if buf.chunk().len() >= len {
+                        let bytes = &buf.chunk()[..len];
+                        if values.capacity() == values.len() {
+                            let additional = bytes.iter().filter(|byte| **byte < 0x80).count();
+                            values.reserve_exact(additional);
+                        }
+
+                        let mut packed = bytes;
+                        while !packed.is_empty() {
+                            let $from_uint64_value = match decode_varint(&mut packed) {
+                                Ok(value) => value,
+                                Err(error) => {
+                                    buf.advance(len - packed.len());
+                                    return Err(error);
+                                }
+                            };
+                            values.push($from_uint64);
+                        }
+                        buf.advance(len);
+                        return Ok(());
+                    }
+                }
+                merge_loop_with_len(
+                    values,
+                    buf,
+                    ctx,
+                    len,
+                    |_, _| {},
+                    |values, buf, ctx| {
+                        let mut value = Default::default();
+                        $merge(WireType::Varint, &mut value, buf, ctx)?;
+                        values.push(value);
+                        Ok(())
+                    },
+                )
             } else {
-                // Unpacked.
-                check_wire_type($wire_type, wire_type)?;
+                check_wire_type(WireType::Varint, wire_type)?;
                 let mut value = Default::default();
                 $merge(wire_type, &mut value, buf, ctx)?;
                 values.push(value);
@@ -387,7 +415,11 @@ macro_rules! varint {
                 }
             }
 
-            merge_repeated_numeric!($ty, WireType::Varint, merge, merge_repeated);
+            merge_repeated_varint!(
+                $ty,
+                from_uint64($from_uint64_value) $from_uint64,
+                merge
+            );
 
             #[inline]
             pub fn encoded_len(tag: u32, $to_uint64_value: &$ty) -> usize {
@@ -1290,6 +1322,33 @@ mod test {
         .unwrap();
         assert_eq!(values, [1, 2, 3, 4]);
         assert!(values.capacity() >= 4);
+    }
+
+    #[test]
+    fn packed_varint_reserves_and_preserves_error_consumption() {
+        let mut encoded = Bytes::from_static(&[4, 1, 0xac, 0x02, 3]);
+        let mut values = Vec::new();
+        uint64::merge_repeated(
+            WireType::LengthDelimited,
+            &mut values,
+            &mut encoded,
+            DecodeContext::default(),
+        )
+        .unwrap();
+        assert_eq!(values, [1, 300, 3]);
+        assert!(values.capacity() >= 3);
+
+        let mut malformed = Bytes::from_static(&[2, 1, 0x80]);
+        let mut values = Vec::new();
+        assert!(uint64::merge_repeated(
+            WireType::LengthDelimited,
+            &mut values,
+            &mut malformed,
+            DecodeContext::default(),
+        )
+        .is_err());
+        assert_eq!(values, [1]);
+        assert!(!malformed.has_remaining());
     }
 
     pub fn check_type<T, B>(
