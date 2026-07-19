@@ -27,6 +27,7 @@ fn try_message(input: TokenStream) -> Result<TokenStream, Error> {
     let Attributes {
         skip_debug,
         prost_path,
+        decode_key_redirect,
     } = Attributes::new(input.attrs)?;
 
     let variant_data = match input.data {
@@ -155,6 +156,42 @@ fn try_message(input: TokenStream) -> Result<TokenStream, Error> {
             })
         });
 
+    // A one-byte canonical key uniquely identifies tags 1 through 15. For
+    // small-key messages, redirect prediction misses to another specialized
+    // state instead of decoding the key and entering the generic tag match.
+    // Do not add this dispatch to mixed-width messages: misses on their common
+    // multi-byte keys would pay for a lookup which cannot succeed.
+    let redirect_keys = fields
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (_, field))| {
+            let (key, _) = field.expected_key()?;
+            (key < 0x80).then_some((key as u8, index as u32 + 1))
+        })
+        .collect::<Vec<_>>();
+    let enable_key_redirect = match decode_key_redirect {
+        DecodeKeyRedirect::Auto => redirect_keys.len() > 1 && redirect_keys.len() == fields.len(),
+        DecodeKeyRedirect::Always => !redirect_keys.is_empty(),
+        DecodeKeyRedirect::Never => false,
+    };
+    let merge_raw_key_redirect = if enable_key_redirect {
+        let arms = redirect_keys
+            .iter()
+            .map(|(key, state)| quote!(#key => #state,));
+        quote! {
+            let redirected = match buf[0] {
+                #(#arms)*
+                _ => 0,
+            };
+            if redirected != 0 {
+                expected = redirected;
+                continue;
+            }
+        }
+    } else {
+        quote!()
+    };
+
     let merge_raw_fallback = fields
         .iter()
         .enumerate()
@@ -267,6 +304,8 @@ fn try_message(input: TokenStream) -> Result<TokenStream, Error> {
                         #(#merge_raw_fast,)*
                         _ => {}
                     }
+
+                    #merge_raw_key_redirect
 
                     let (tag, wire_type) = #prost_path::encoding::decode_key(buf)?;
                     match tag {
@@ -470,6 +509,7 @@ fn try_oneof(input: TokenStream) -> Result<TokenStream, Error> {
     let Attributes {
         skip_debug,
         prost_path,
+        ..
     } = Attributes::new(input.attrs)?;
 
     let variants = match input.data {
@@ -664,6 +704,15 @@ fn get_prost_path(attrs: &[Meta]) -> Result<Path, Error> {
 struct Attributes {
     skip_debug: bool,
     prost_path: Path,
+    decode_key_redirect: DecodeKeyRedirect,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+enum DecodeKeyRedirect {
+    #[default]
+    Auto,
+    Always,
+    Never,
 }
 
 impl Attributes {
@@ -673,10 +722,40 @@ impl Attributes {
 
         let attrs = prost_attrs(attrs)?;
         let prost_path = get_prost_path(&attrs)?;
+        let mut decode_key_redirect = None;
+        for attr in &attrs {
+            if let Meta::NameValue(MetaNameValue {
+                path,
+                value:
+                    Expr::Lit(ExprLit {
+                        lit: Lit::Str(value),
+                        ..
+                    }),
+                ..
+            }) = attr
+            {
+                if path.is_ident("decode_key_redirect") {
+                    let value = match value.value().as_str() {
+                        "auto" => DecodeKeyRedirect::Auto,
+                        "always" => DecodeKeyRedirect::Always,
+                        "never" => DecodeKeyRedirect::Never,
+                        value => bail!(
+                            "invalid decode_key_redirect value {value:?}; expected \"auto\", \"always\", or \"never\""
+                        ),
+                    };
+                    set_option(
+                        &mut decode_key_redirect,
+                        value,
+                        "duplicate decode_key_redirect attributes",
+                    )?;
+                }
+            }
+        }
 
         Ok(Self {
             skip_debug,
             prost_path,
+            decode_key_redirect: decode_key_redirect.unwrap_or_default(),
         })
     }
 }
@@ -685,6 +764,33 @@ impl Attributes {
 mod test {
     use crate::{try_message, try_oneof};
     use quote::quote;
+
+    #[test]
+    fn test_message_decode_key_redirect_attribute() {
+        for mode in ["auto", "always", "never"] {
+            let mode = syn::LitStr::new(mode, proc_macro2::Span::call_site());
+            try_message(quote!(
+                #[prost(decode_key_redirect = #mode)]
+                struct Message {
+                    #[prost(uint64, tag = "1")]
+                    value: u64,
+                }
+            ))
+            .expect("valid decode_key_redirect mode was rejected");
+        }
+
+        let error = try_message(quote!(
+            #[prost(decode_key_redirect = "sometimes")]
+            struct Message {
+                #[prost(uint64, tag = "1")]
+                value: u64,
+            }
+        ))
+        .expect_err("invalid decode_key_redirect mode was accepted");
+        assert!(error
+            .to_string()
+            .contains("invalid decode_key_redirect value"));
+    }
 
     #[test]
     fn test_rejects_colliding_message_fields() {
