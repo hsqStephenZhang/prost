@@ -1,5 +1,6 @@
 use core::error::Error;
 use criterion::{criterion_group, criterion_main, Criterion};
+use prost::bytes::Buf;
 use prost::Message;
 
 pub mod benchmarks {
@@ -46,6 +47,28 @@ where
             for buf in &dataset.payload {
                 message.clear();
                 message.merge(buf.as_slice()).unwrap();
+                std::hint::black_box(&message);
+            }
+        });
+    });
+
+    // Keep the pre-specialization dispatch loop as a benchmark baseline. This
+    // isolates the generated contiguous-input decoder from allocation and
+    // message representation changes.
+    group.bench_function("merge_generic_key_dispatch", move |b| {
+        let dataset = load_dataset(dataset).unwrap();
+        let mut message = M::default();
+        b.iter(|| {
+            for encoded in &dataset.payload {
+                message.clear();
+                let mut buf = encoded.as_slice();
+                let ctx = prost::encoding::DecodeContext::default();
+                while buf.has_remaining() {
+                    let (tag, wire_type) = prost::encoding::decode_key(&mut buf).unwrap();
+                    message
+                        .merge_field(tag, wire_type, &mut buf, ctx.clone())
+                        .unwrap();
+                }
                 std::hint::black_box(&message);
             }
         });
